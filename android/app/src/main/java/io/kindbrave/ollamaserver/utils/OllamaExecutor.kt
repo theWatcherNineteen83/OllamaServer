@@ -19,7 +19,7 @@ import io.kindbrave.ollamaserver.module.OllamaConfigModule
  * Engine layout in assets (per ABI):
  *  - OLLAMA <= v0.24: single file "<abi>/ollama" (+ version.txt)
  *  - OLLAMA >= v0.30: payload archive "<abi>/ollama-payload.tar.zst"
- *    (tar.zst containing bin/ollama + lib/ollama/*.so + llama-server).
+ *    (tar.zst containing bin/ollama + lib/ollama/ so-Dateien + llama-server).
  *    The zstd frame is decoded with the bundled zstd-jni; the inner tar is
  *    extracted with a small built-in tar reader (no extra deps).
  *
