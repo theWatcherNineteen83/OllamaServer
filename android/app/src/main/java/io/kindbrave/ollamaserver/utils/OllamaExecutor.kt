@@ -5,18 +5,38 @@ import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.Socket
 import androidx.core.content.edit
 import io.kindbrave.ollamaserver.module.OllamaConfigModule
 
+/**
+ * Manages the bundled Ollama engine.
+ *
+ * Engine layout in assets (per ABI):
+ *  - OLLAMA <= v0.24: single file "<abi>/ollama" (+ version.txt)
+ *  - OLLAMA >= v0.30: payload archive "<abi>/ollama-payload.tar.zst"
+ *    (tar.zst containing bin/ollama + lib/ollama/*.so + llama-server).
+ *    The zstd frame is decoded with the bundled zstd-jni; the inner tar is
+ *    extracted with a small built-in tar reader (no extra deps).
+ *
+ * Extracted runtime layout under filesDir/bin/<abi>/:
+ *    bin/ollama          (Go server, CGO cross-compiled, PIE)
+ *    lib/ollama/...      (llama-server + ggml shared libs)
+ * The Go server finds llama-server via ../lib/ollama relative to its own
+ * executable (see ollama llm/llama_binary.go) and injects LD_LIBRARY_PATH
+ * for the llama-server subprocess itself.
+ */
 class OllamaExecutor(private val context: Context) {
 
     companion object {
         private const val BINARY_NAME = "ollama"
         private const val PREFS_NAME = "ollama_prefs"
         private const val PREF_BINARY_VERSION = "binary_version"
+        private const val PREF_PAYLOAD_MARKER = "payload_marker"
 
         private const val OLLAMA_PORT = 11434
         private const val HOST = "127.0.0.1"
@@ -39,37 +59,90 @@ class OllamaExecutor(private val context: Context) {
         }
     }
 
-    private fun isInitializationDone(): Boolean {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private fun currentAbi(): String = Build.SUPPORTED_ABIS.firstOrNull() ?: throw IOException("Unsupported ABI")
 
+    private fun abiDirName(): String {
+        return when (currentAbi()) {
+            "arm64-v8a", "armeabi-v7a", "x86_64", "x86" -> currentAbi()
+            else -> throw IOException("Unsupported ABI: $currentAbi")
+        }
+    }
+
+    /** Asset name of the engine payload archive (tar.zst for OLLAMA >= v0.30). */
+    private fun engineAssetName(): String {
+        return when (currentAbi()) {
+            "arm64-v8a" -> "ollama-payload.tar.zst"
+            "armeabi-v7a" -> "ollama-payload.tar.zst"
+            "x86_64" -> "ollama-payload.tar.zst"
+            "x86" -> "ollama-payload.tar.zst"
+            else -> throw IOException("Unsupported ABI")
+        }
+    }
+
+    private fun assetExists(path: String): Boolean {
         return try {
-            val savedVersion = prefs.getString(PREF_BINARY_VERSION, "") ?: ""
-            val currentVersion = readBinaryVersionFromAssets()
-
-            // 检查版本是否匹配且文件存在
-            savedVersion == currentVersion
-                    && File(getBinaryDir(), BINARY_NAME).exists()
+            context.assets.open(path).close()
+            true
         } catch (e: Exception) {
             false
         }
     }
 
     private fun readBinaryVersionFromAssets(): String {
-        val assetPath = when (Build.SUPPORTED_ABIS.firstOrNull()) {
-            "arm64-v8a" -> "arm64-v8a/version.txt"
-            "armeabi-v7a" -> "armeabi-v7a/version.txt"
-            "x86_64" -> "x86_64/version.txt"
-            "x86" -> "x86/version.txt"
-            else -> throw IOException("Unsupported ABI")
+        val abi = abiDirName()
+        // Payload archives are produced by CI; the version file sits next to them.
+        val assetPath = "$abi/version.txt"
+        if (!assetExists(assetPath)) {
+            throw IOException("Missing asset: $assetPath")
         }
+        return context.assets.open(assetPath).bufferedReader().use { it.readLine().trim() }
+    }
 
-        return context.assets.open(assetPath).bufferedReader().use { it.readLine() }
+    private fun prefs() = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun isInitializationDone(): Boolean {
+        return try {
+            val savedVersion = prefs().getString(PREF_BINARY_VERSION, "") ?: ""
+            val currentVersion = readBinaryVersionFromAssets()
+            val markerOk = prefs().getBoolean(PREF_PAYLOAD_MARKER, false)
+            val binOk = File(getBinaryDir(), BINARY_NAME).exists() &&
+                    File(getLibDir()).isDirectory
+            savedVersion == currentVersion && markerOk && binOk
+        } catch (e: Exception) {
+            false
+        }
     }
 
     private fun performInitialization(): Boolean {
         return try {
-            getBinaryDir().takeIf { !it.exists() }?.mkdirs()
-            copyBinaryFile()
+            val currentVersion = readBinaryVersionFromAssets()
+            val savedVersion = prefs().getString(PREF_BINARY_VERSION, "") ?: ""
+
+            if (compareVersions(currentVersion, savedVersion) > 0) {
+                // Fresh install or engine upgrade: wipe the old tree first so no
+                // stale .so files from a previous engine survive.
+                getBinaryDir().deleteRecursively()
+                getBinaryDir().mkdirs()
+
+                val assetName = engineAssetName()
+                val assetPath = "${abiDirName()}/$assetName"
+                if (!assetExists(assetPath)) {
+                    throw IOException("Missing asset: $assetPath")
+                }
+
+                context.assets.open(assetPath).use { input ->
+                    extractEngineArchive(input)
+                }
+
+                // Executable permissions for everything we just wrote.
+                File(getBinaryDir(), BINARY_NAME).setExecutable(true)
+                File(getLibDir()).walk().filter { it.isFile }.forEach { it.setExecutable(true, false) }
+
+                prefs().edit {
+                    putString(PREF_BINARY_VERSION, currentVersion)
+                    putBoolean(PREF_PAYLOAD_MARKER, true)
+                }
+            }
             true
         } catch (e: Exception) {
             e.printStackTrace()
@@ -77,42 +150,92 @@ class OllamaExecutor(private val context: Context) {
         }
     }
 
-    private fun copyBinaryFile() {
-        val currentVersion = readBinaryVersionFromAssets()
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val savedVersion = prefs.getString(PREF_BINARY_VERSION, "") ?: ""
+    /**
+     * Extracts the engine payload archive.
+     *
+     * Two formats are supported (chosen by magic bytes, no filename trust):
+     *  - zstd frame (0x28 B5 2F FD): decompress via zstd-jni, then untar.
+     *  - plain tar (ustar magic at offset 257): untar directly.
+     */
+    private fun extractEngineArchive(input: java.io.InputStream) {
+        val mark = BufferedInputStream(input, 1 shl 16)
+        mark.mark(8)
+        val magic = ByteArray(4)
+        val read = mark.read(magic)
+        if (read < 4) throw IOException("Empty engine archive")
+        mark.reset()
 
-        // 版本号比较（语义化版本）
-        if (compareVersions(currentVersion, savedVersion) > 0) {
-            // 实际复制文件逻辑
-            val targetFile = File(getBinaryDir(), BINARY_NAME)
-            if (targetFile.exists()) {
-                // 存在则先删除旧版本
-                targetFile.delete()
-            }
-
-            // 根据设备架构选择正确的二进制文件路径
-            val assetPath = when (Build.SUPPORTED_ABIS.firstOrNull()) {
-                "arm64-v8a" -> "arm64-v8a/$BINARY_NAME"
-                "armeabi-v7a" -> "armeabi-v7a/$BINARY_NAME"
-                "x86_64" -> "x86_64/$BINARY_NAME"
-                "x86" -> "x86/$BINARY_NAME"
-                else -> throw IOException("Unsupported ABI")
-            }
-
-            context.assets.open(assetPath).use { input ->
-                targetFile.outputStream().use { output ->
-                    input.copyTo(output)
-                }
-            }
-
-            // 设置可执行权限（重试机制）
-            if (!targetFile.setExecutable(true)) {
-                throw IOException("Failed to set executable permission")
-            }
-            // 更新版本号
-            prefs.edit { putString(PREF_BINARY_VERSION, currentVersion) }
+        if (magic[0] == 0x28.toByte() && magic[1] == 0xB5.toByte() &&
+            magic[2] == 0x2F.toByte() && magic[3] == 0xFD.toByte()
+        ) {
+            // zstd frame -> decompress to a tar stream, then extract.
+            val zstd = com.github.luben.zstd.ZstdInputStream(mark)
+            untar(zstd)
+        } else {
+            untar(mark)
         }
+    }
+
+    /** Minimal tar extractor: regular files only, no symlink/hardlink support. */
+    private fun untar(tar: java.io.InputStream) {
+        val header = ByteArray(512)
+        val base = getBinaryDir()
+        while (true) {
+            if (!readFully(tar, header)) break // EOF or short block
+            val name = decodeTarString(header, 0, 100)
+            if (name.isEmpty()) break // end-of-archive marker block
+            val sizeStr = decodeTarString(header, 124, 12)
+            val size = sizeStr.trim().toLongOrNull(8) ?: 0L
+            val typeFlag = header[156].toInt().toChar()
+            val prefix = decodeTarString(header, 345, 155)
+            val fullName = if (prefix.isNotEmpty()) "$prefix/$name" else name
+
+            when (typeFlag) {
+                '0', '\u0000', 'x', 'g' -> { // regular file (incl. GNU long-name aux)
+                    if (!typeFlag.requiresAuxiliary()) {
+                        val outFile = File(base, fullName).also { it.parentFile?.mkdirs() }
+                        FileOutputStream(outFile).use { out ->
+                            val buf = ByteArray(1 shl 16)
+                            var remaining = size
+                            while (remaining > 0) {
+                                val chunk = minOf(remaining, buf.size.toLong()).toInt()
+                                val n = tar.read(buf, 0, chunk)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                                remaining -= n
+                            }
+                        }
+                    }
+                }
+                '5' -> { // directory
+                    File(base, fullName).mkdirs()
+                }
+                else -> { /* skip symlinks, chars devices, etc. */ }
+            }
+
+            // Skip padded data blocks.
+            val dataBlocks = (size + 511) / 512
+            repeat(dataBlocks.toInt()) { if (!readFully(tar, header)) return }
+        }
+    }
+
+    private fun Char.requiresAuxiliary(): Boolean = this == '0' || this == '\u0000'
+
+    private fun readFully(stream: java.io.InputStream, buf: ByteArray): Boolean {
+        var off = 0
+        while (off < buf.size) {
+            val n = stream.read(buf, off, buf.size - off)
+            if (n <= 0) return false
+            off += n
+        }
+        return true
+    }
+
+    private fun decodeTarString(block: ByteArray, offset: Int, length: Int): String {
+        var end = offset
+        val limit = offset + length
+        while (end < limit && block[end] != 0.toByte()) end++
+        return String(block, offset, end - offset, Charsets.US_ASCII)
     }
 
     private fun compareVersions(current: String, saved: String): Int {
@@ -134,17 +257,13 @@ class OllamaExecutor(private val context: Context) {
 
     // 获取二进制文件目录（隔离不同架构）
     private fun getBinaryDir(): File {
-        val abi = when (Build.SUPPORTED_ABIS.firstOrNull()) {
-            "arm64-v8a" -> "arm64-v8a"
-            "armeabi-v7a" -> "armeabi-v7a"
-            "x86_64" -> "x86_64"
-            "x86" -> "x86"
-            else -> throw IOException("Unsupported ABI")
-        }
-        return File(context.filesDir, "bin/$abi").apply {
+        return File(context.filesDir, "bin/${abiDirName()}").apply {
             mkdirs()
         }
     }
+
+    /** Directory holding the engine's shared libraries (lib/ollama). */
+    private fun getLibDir(): File = File(getBinaryDir(), "lib/ollama")
 
     private fun getHomeDir() = context.filesDir
 
@@ -155,7 +274,6 @@ class OllamaExecutor(private val context: Context) {
 
             LogUtils.getInstance(context).clearLogFile()
 
-            val nativeLibDir = context.applicationInfo.nativeLibraryDir
             val binaryPath = File("${getBinaryDir()}/$BINARY_NAME").absolutePath
             val homeDir = getHomeDir().absolutePath
 
@@ -164,7 +282,11 @@ class OllamaExecutor(private val context: Context) {
                 .redirectErrorStream(true) // 合并 stderr 到 stdout
 
             val env = processBuilder.environment()
-            env["LD_LIBRARY_PATH"] = "$nativeLibDir:${env["LD_LIBRARY_PATH"] ?: ""}"
+            // OLLAMA >= v0.30: the Go server spawns llama-server itself and
+            // sets LD_LIBRARY_PATH for that child process (it resolves
+            // ../lib/ollama relative to its own executable). We only need to
+            // make sure our own dlopen of the Go binary's deps works; bionic
+            // resolves the NDK system libs automatically.
             env["HOME"] = homeDir
             env["OLLAMA_DEBUG"] = "1"
             if (lanListening) env["OLLAMA_HOST"] = "0.0.0.0"
