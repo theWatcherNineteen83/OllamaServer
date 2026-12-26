@@ -2,6 +2,8 @@ package io.kindbrave.ollamaserver.utils
 
 import android.content.Context
 import android.os.Build
+import androidx.core.content.edit
+import io.kindbrave.ollamaserver.module.OllamaConfigModule
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -10,8 +12,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.Socket
-import androidx.core.content.edit
-import io.kindbrave.ollamaserver.module.OllamaConfigModule
+import kotlin.io.walkTopDown
 
 /**
  * Manages the bundled Ollama engine.
@@ -106,7 +107,7 @@ class OllamaExecutor(private val context: Context) {
             val currentVersion = readBinaryVersionFromAssets()
             val markerOk = prefs().getBoolean(PREF_PAYLOAD_MARKER, false)
             val binOk = File(getBinaryDir(), BINARY_NAME).exists() &&
-                    File(getLibDir()).isDirectory()
+                    getLibDir().isDirectory
             savedVersion == currentVersion && markerOk && binOk
         } catch (e: Exception) {
             false
@@ -136,7 +137,7 @@ class OllamaExecutor(private val context: Context) {
 
                 // Executable permissions for everything we just wrote.
                 File(getBinaryDir(), BINARY_NAME).setExecutable(true)
-                File(getLibDir()).walk().topLevelSequence().filter { it.isFile }.forEach { it.setExecutable(true, false) }
+                getLibDir().walkTopDown().filter { it.isFile }.forEach { it.setExecutable(true, false) }
 
                 prefs().edit {
                     putString(PREF_BINARY_VERSION, currentVersion)
