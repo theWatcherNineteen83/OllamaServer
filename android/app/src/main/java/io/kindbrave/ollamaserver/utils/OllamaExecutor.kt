@@ -64,7 +64,7 @@ class OllamaExecutor(private val context: Context) {
     private fun abiDirName(): String {
         return when (currentAbi()) {
             "arm64-v8a", "armeabi-v7a", "x86_64", "x86" -> currentAbi()
-            else -> throw IOException("Unsupported ABI: $currentAbi")
+            else -> throw IOException("Unsupported ABI: ${'$'}{currentAbi()}")
         }
     }
 
