@@ -106,7 +106,7 @@ class OllamaExecutor(private val context: Context) {
             val currentVersion = readBinaryVersionFromAssets()
             val markerOk = prefs().getBoolean(PREF_PAYLOAD_MARKER, false)
             val binOk = File(getBinaryDir(), BINARY_NAME).exists() &&
-                    File(getLibDir()).isDirectory
+                    File(getLibDir()).isDirectory()
             savedVersion == currentVersion && markerOk && binOk
         } catch (e: Exception) {
             false
@@ -136,7 +136,7 @@ class OllamaExecutor(private val context: Context) {
 
                 // Executable permissions for everything we just wrote.
                 File(getBinaryDir(), BINARY_NAME).setExecutable(true)
-                File(getLibDir()).walk().filter { it.isFile }.forEach { it.setExecutable(true, false) }
+                File(getLibDir()).walk().topLevelSequence().filter { it.isFile }.forEach { it.setExecutable(true, false) }
 
                 prefs().edit {
                     putString(PREF_BINARY_VERSION, currentVersion)
