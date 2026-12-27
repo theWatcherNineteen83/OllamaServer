@@ -39,6 +39,7 @@ class OllamaExecutor(private val context: Context) {
         private const val PREFS_NAME = "ollama_prefs"
         private const val PREF_BINARY_VERSION = "binary_version"
         private const val PREF_PAYLOAD_MARKER = "payload_marker"
+        private const val PREF_APP_VERSION_CODE = "app_version_code"
 
         private const val OLLAMA_PORT = 11434
         private const val HOST = "127.0.0.1"
@@ -116,6 +117,17 @@ class OllamaExecutor(private val context: Context) {
         return context.assets.open(assetPath).bufferedReader().use { it.readLine().trim() }
     }
 
+    /** Version code of the installed app; a new APK always re-extracts the payload. */
+    private fun appVersionCode(): Long {
+        return try {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
+            else @Suppress("DEPRECATION") info.versionCode.toLong()
+        } catch (e: Exception) {
+            0L
+        }
+    }
+
     private fun prefs() = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private fun isInitializationDone(): Boolean {
@@ -123,9 +135,10 @@ class OllamaExecutor(private val context: Context) {
             val savedVersion = prefs().getString(PREF_BINARY_VERSION, "") ?: ""
             val currentVersion = readBinaryVersionFromAssets()
             val markerOk = prefs().getBoolean(PREF_PAYLOAD_MARKER, false)
+            val sameAppVersion = prefs().getLong(PREF_APP_VERSION_CODE, -1L) == appVersionCode()
             val binOk = File(getBinaryDir(), "bin/$BINARY_NAME").exists() &&
                     getLibDir().isDirectory
-            savedVersion == currentVersion && markerOk && binOk
+            savedVersion == currentVersion && markerOk && sameAppVersion && binOk
         } catch (e: Exception) {
             false
         }
@@ -136,7 +149,9 @@ class OllamaExecutor(private val context: Context) {
             val currentVersion = readBinaryVersionFromAssets()
             val savedVersion = prefs().getString(PREF_BINARY_VERSION, "") ?: ""
 
-            if (compareVersions(currentVersion, savedVersion) > 0) {
+            if (compareVersions(currentVersion, savedVersion) > 0 ||
+                prefs().getLong(PREF_APP_VERSION_CODE, -1L) != appVersionCode()
+            ) {
                 // Fresh install or engine upgrade: wipe the old tree first so no
                 // stale .so files from a previous engine survive.
                 getBinaryDir().deleteRecursively()
@@ -155,11 +170,13 @@ class OllamaExecutor(private val context: Context) {
                 prefs().edit {
                     putString(PREF_BINARY_VERSION, currentVersion)
                     putBoolean(PREF_PAYLOAD_MARKER, true)
+                    putLong(PREF_APP_VERSION_CODE, appVersionCode())
                 }
             }
             true
         } catch (e: Exception) {
             e.printStackTrace()
+            LogUtils.getInstance(context).log("engine init failed: $e")
             false
         }
     }
@@ -323,6 +340,7 @@ class OllamaExecutor(private val context: Context) {
             }
         } catch (e: Exception) {
             e.printStackTrace()
+            LogUtils.getInstance(context).log("startOllamaService failed: $e")
             null
         }
     }
