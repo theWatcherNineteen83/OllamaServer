@@ -67,70 +67,14 @@ jobs:
           echo "NDK ready: $ANDROID_HOME/ndk/28.0.12916984"
           ls "$ANDROID_HOME" | head
 
-      - name: Download prebuilt ollama binary (binary_url)
-        if: ${{ github.event.inputs.binary_url != '' }}
-        run: |
-          mkdir -p android/app/src/main/assets/arm64-v8a
-          curl -L "${{ github.event.inputs.binary_url }}" \
-            -o android/app/src/main/assets/arm64-v8a/ollama
-          chmod +x android/app/src/main/assets/arm64-v8a/ollama
-
-      - name: Build ollama for Android arm64-v8a (NDK cross-compile)
-        if: ${{ github.event.inputs.binary_url == '' }}
+      - name: Verify engine payload (arm64-v8a)
         run: |
           set -euo pipefail
-          V="${{ steps.ver.outputs.ollama_version }}"
-          NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
-          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
-            # Fall back to any NDK under $ANDROID_HOME/ndk, else install one
-            NDK=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
-          fi
-          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
-            echo "NDK not preinstalled on runner, installing via sdkmanager..."
-            yes | "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager --install "ndk;27.0.12077973" >/dev/null
-            NDK="$ANDROID_HOME/ndk/27.0.12077973"
-          fi
-          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          [ -d "$TOOLCHAIN" ] || { echo "ERROR: NDK toolchain not found at $TOOLCHAIN"; exit 1; }
-          echo "Using NDK: $NDK"
-
-          git clone --depth 1 --branch "$V" https://github.com/ollama/ollama.git /tmp/ollama-src
-          cd /tmp/ollama-src
-
-          # Patch CGO: Android (bionic) integrates librt/libpthread into libc.
-          # Go's CGO matches both "linux" and "android" on GOOS=android,
-          # so exclude android from the linux LDFLAGS to avoid -lrt -lpthread.
-          GGML="ml/backend/ggml/ggml.go"
-          if [ -f "$GGML" ] && grep -q 'cgo linux LDFLAGS: -lrt -lpthread' "$GGML"; then
-            sed -i 's|#cgo linux LDFLAGS: -lrt -lpthread -ldl -lstdc++ -lm|#cgo linux,!android LDFLAGS: -lrt -lpthread -ldl -lstdc++ -lm\n// #cgo android LDFLAGS: -ldl -lstdc++ -lm|' "$GGML"
-            echo "Applied bionic CGO patch to $GGML"
-          else
-            echo "WARNING: known cgo LDFLAGS line not found in $GGML - building unpatched."
-            echo "         Ollama >= v0.30 uses a new CMake/llama-server architecture that is"
-            echo "         NOT compatible with this single-binary Android build. Max supported: v0.24.0."
-          fi
-
-          export CC="$TOOLCHAIN/aarch64-linux-android34-clang"
-          export CXX="$TOOLCHAIN/aarch64-linux-android34-clang++"
-          export GOOS=android
-          export GOARCH=arm64
-          export CGO_ENABLED=1
-          export CGO_CFLAGS="-target aarch64-linux-android34"
-          export CGO_LDFLAGS="-target aarch64-linux-android34"
-
-          go build -ldflags="-s -w" -o ollama .
-
-          ASSETS="$GITHUB_WORKSPACE/android/app/src/main/assets/arm64-v8a"
-          mkdir -p "$ASSETS"
-          cp ollama "$ASSETS/ollama"
-          chmod +x "$ASSETS/ollama"
-          echo "${V#v}" > "$ASSETS/version.txt"
-          echo "Built ollama $V for android/arm64: $(du -h "$ASSETS/ollama" | cut -f1)"
-
-      - name: Verify ollama binary exists
-        run: |
-          test -f android/app/src/main/assets/arm64-v8a/ollama || { echo "ERROR: no ollama binary in assets"; exit 1; }
-          du -h android/app/src/main/assets/arm64-v8a/ollama
+          PAYLOAD=android/app/src/main/assets/arm64-v8a/ollama-payload.tar.gz
+          test -f "$PAYLOAD" || { echo "ERROR: missing $PAYLOAD"; exit 1; }
+          gunzip -t "$PAYLOAD"
+          echo "Payload: $PAYLOAD ($(du -h "$PAYLOAD" | cut -f1))"
+          echo "version.txt: $(cat android/app/src/main/assets/arm64-v8a/version.txt)"
 
       - name: Install npm dependencies
         run: npm install

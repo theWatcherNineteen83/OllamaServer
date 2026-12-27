@@ -111,16 +111,16 @@ jobs:
 
       - name: Package
         run: |
-          tar -C payload -cf - . | zstd -19 -T0 -o payload-arm64.tar.zst
-          ls -lh payload-arm64.tar.zst
-          sha256sum payload-arm64.tar.zst | tee payload-arm64.tar.zst.sha256
+          tar -C payload -czf payload-arm64.tar.gz .
+          ls -lh payload-arm64.tar.gz
+          sha256sum payload-arm64.tar.gz | tee payload-arm64.tar.gz.sha256
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ollama-payload-arm64-${{ inputs.ollama_ref }}
           path: |
-            payload-arm64.tar.zst
-            payload-arm64.tar.zst.sha256
+            payload-arm64.tar.gz
+            payload-arm64.tar.gz.sha256
             payload-filelist.txt
           retention-days: 30

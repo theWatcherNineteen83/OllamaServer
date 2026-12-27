@@ -91,8 +91,8 @@ android {
         applicationId 'io.kindbrave.ollamaserver'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 6
-        versionName "0.0.7"
+        versionCode 7
+        versionName "0.0.8"
     }
     signingConfigs {
         debug {
@@ -208,6 +208,4 @@ dependencies {
 
     implementation("com.google.android.material:material:1.12.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    // zstd frame decoder for the OLLAMA >= v0.30 payload archive
-    implementation("com.github.luben:zstd-jni:1.5.6-7")
 }

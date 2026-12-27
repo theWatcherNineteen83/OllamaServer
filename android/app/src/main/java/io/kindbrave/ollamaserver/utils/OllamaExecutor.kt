@@ -12,6 +12,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.Socket
+import java.util.zip.GZIPInputStream
 import kotlin.io.walkTopDown
 
 /**
@@ -19,9 +20,9 @@ import kotlin.io.walkTopDown
  *
  * Engine layout in assets (per ABI):
  *  - OLLAMA <= v0.24: single file "<abi>/ollama" (+ version.txt)
- *  - OLLAMA >= v0.30: payload archive "<abi>/ollama-payload.tar.zst"
- *    (tar.zst containing bin/ollama + lib/ollama/ so-Dateien + llama-server).
- *    The zstd frame is decoded with the bundled zstd-jni; the inner tar is
+ *  - OLLAMA >= v0.30: payload archive "<abi>/ollama-payload.tar.gz"
+ *    (tar.gz containing bin/ollama + lib/ollama/ so-Dateien + llama-server).
+ *    The gzip frame is decoded with java.util.zip; the inner tar is
  *    extracted with a small built-in tar reader (no extra deps).
  *
  * Extracted runtime layout under filesDir/bin/<abi>/:
@@ -69,13 +70,13 @@ class OllamaExecutor(private val context: Context) {
         }
     }
 
-    /** Asset name of the engine payload archive (tar.zst for OLLAMA >= v0.30). */
+    /** Asset name of the engine payload archive (tar.gz for OLLAMA >= v0.30). */
     private fun engineAssetName(): String {
         return when (currentAbi()) {
-            "arm64-v8a" -> "ollama-payload.tar.zst"
-            "armeabi-v7a" -> "ollama-payload.tar.zst"
-            "x86_64" -> "ollama-payload.tar.zst"
-            "x86" -> "ollama-payload.tar.zst"
+            "arm64-v8a" -> "ollama-payload.tar.gz"
+            "armeabi-v7a" -> "ollama-payload.tar.gz"
+            "x86_64" -> "ollama-payload.tar.gz"
+            "x86" -> "ollama-payload.tar.gz"
             else -> throw IOException("Unsupported ABI")
         }
     }
@@ -155,23 +156,20 @@ class OllamaExecutor(private val context: Context) {
      * Extracts the engine payload archive.
      *
      * Two formats are supported (chosen by magic bytes, no filename trust):
-     *  - zstd frame (0x28 B5 2F FD): decompress via zstd-jni, then untar.
+     *  - gzip frame (0x1F 0x8B): decompress via GZIPInputStream, then untar.
      *  - plain tar (ustar magic at offset 257): untar directly.
      */
     private fun extractEngineArchive(input: java.io.InputStream) {
         val mark = BufferedInputStream(input, 1 shl 16)
         mark.mark(8)
-        val magic = ByteArray(4)
+        val magic = ByteArray(2)
         val read = mark.read(magic)
-        if (read < 4) throw IOException("Empty engine archive")
+        if (read < 2) throw IOException("Empty engine archive")
         mark.reset()
 
-        if (magic[0] == 0x28.toByte() && magic[1] == 0xB5.toByte() &&
-            magic[2] == 0x2F.toByte() && magic[3] == 0xFD.toByte()
-        ) {
-            // zstd frame -> decompress to a tar stream, then extract.
-            val zstd = com.github.luben.zstd.ZstdInputStream(mark)
-            untar(zstd)
+        if (magic[0] == 0x1F.toByte() && magic[1] == 0x8B.toByte()) {
+            // gzip frame -> decompress to a tar stream, then extract.
+            GZIPInputStream(mark).use { gz -> untar(gz) }
         } else {
             untar(mark)
         }
@@ -192,19 +190,17 @@ class OllamaExecutor(private val context: Context) {
             val fullName = if (prefix.isNotEmpty()) "$prefix/$name" else name
 
             when (typeFlag) {
-                '0', '\u0000', 'x', 'g' -> { // regular file (incl. GNU long-name aux)
-                    if (!typeFlag.requiresAuxiliary()) {
-                        val outFile = File(base, fullName).also { it.parentFile?.mkdirs() }
-                        FileOutputStream(outFile).use { out ->
-                            val buf = ByteArray(1 shl 16)
-                            var remaining = size
-                            while (remaining > 0) {
-                                val chunk = minOf(remaining, buf.size.toLong()).toInt()
-                                val n = tar.read(buf, 0, chunk)
-                                if (n <= 0) break
-                                out.write(buf, 0, n)
-                                remaining -= n
-                            }
+                '0', '\u0000' -> { // regular file
+                    val outFile = File(base, fullName).also { it.parentFile?.mkdirs() }
+                    FileOutputStream(outFile).use { out ->
+                        val buf = ByteArray(1 shl 16)
+                        var remaining = size
+                        while (remaining > 0) {
+                            val chunk = minOf(remaining, buf.size.toLong()).toInt()
+                            val n = tar.read(buf, 0, chunk)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            remaining -= n
                         }
                     }
                 }
@@ -219,8 +215,6 @@ class OllamaExecutor(private val context: Context) {
             repeat(dataBlocks.toInt()) { if (!readFully(tar, header)) return }
         }
     }
-
-    private fun Char.requiresAuxiliary(): Boolean = this == '0' || this == '\u0000'
 
     private fun readFully(stream: java.io.InputStream, buf: ByteArray): Boolean {
         var off = 0
