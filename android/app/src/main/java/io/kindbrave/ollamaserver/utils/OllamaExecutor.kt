@@ -81,6 +81,22 @@ class OllamaExecutor(private val context: Context) {
         }
     }
 
+    /**
+     * Resolves the payload asset path inside the APK.
+     *
+     * aapt2 automatically *gunzips* assets ending in .gz during packaging, so
+     * "<abi>/ollama-payload.tar.gz" from the repo ships as "<abi>/ollama-payload.tar".
+     * Both names are accepted; extractEngineArchive() sniffs gzip vs. plain tar.
+     */
+    private fun resolveEngineAssetPath(): String {
+        val abi = abiDirName()
+        val gz = "$abi/${engineAssetName()}"
+        if (assetExists(gz)) return gz
+        val raw = "$abi/ollama-payload.tar"
+        if (assetExists(raw)) return raw
+        throw IOException("Missing engine payload asset for $abi")
+    }
+
     private fun assetExists(path: String): Boolean {
         return try {
             context.assets.open(path).close()
@@ -126,11 +142,7 @@ class OllamaExecutor(private val context: Context) {
                 getBinaryDir().deleteRecursively()
                 getBinaryDir().mkdirs()
 
-                val assetName = engineAssetName()
-                val assetPath = "${abiDirName()}/$assetName"
-                if (!assetExists(assetPath)) {
-                    throw IOException("Missing asset: $assetPath")
-                }
+                val assetPath = resolveEngineAssetPath()
 
                 context.assets.open(assetPath).use { input ->
                     extractEngineArchive(input)
