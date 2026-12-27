@@ -175,45 +175,60 @@ class OllamaExecutor(private val context: Context) {
         }
     }
 
-    /** Minimal tar extractor: regular files only, no symlink/hardlink support. */
+    /** Minimal tar extractor: regular files and directories only. */
     private fun untar(tar: java.io.InputStream) {
         val header = ByteArray(512)
         val base = getBinaryDir()
-        while (true) {
-            if (!readFully(tar, header)) break // EOF or short block
+        while (readFully(tar, header)) {
             val name = decodeTarString(header, 0, 100)
             if (name.isEmpty()) break // end-of-archive marker block
-            val sizeStr = decodeTarString(header, 124, 12)
-            val size = sizeStr.trim().toLongOrNull(8) ?: 0L
+            val size = decodeTarString(header, 124, 12).trim().toLongOrNull(8) ?: 0L
             val typeFlag = header[156].toInt().toChar()
             val prefix = decodeTarString(header, 345, 155)
             val fullName = if (prefix.isNotEmpty()) "$prefix/$name" else name
+            val padded = ((size + 511) / 512) * 512
+            var consumed = 0L
 
             when (typeFlag) {
                 '0', '\u0000' -> { // regular file
                     val outFile = File(base, fullName).also { it.parentFile?.mkdirs() }
                     FileOutputStream(outFile).use { out ->
-                        val buf = ByteArray(1 shl 16)
-                        var remaining = size
-                        while (remaining > 0) {
-                            val chunk = minOf(remaining, buf.size.toLong()).toInt()
-                            val n = tar.read(buf, 0, chunk)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
-                            remaining -= n
-                        }
+                        consumed = copyExactly(tar, out, size)
                     }
                 }
                 '5' -> { // directory
                     File(base, fullName).mkdirs()
                 }
-                else -> { /* skip symlinks, chars devices, etc. */ }
+                else -> { /* skip metadata/links: their data is skipped below */ }
             }
 
-            // Skip padded data blocks.
-            val dataBlocks = (size + 511) / 512
-            repeat(dataBlocks.toInt()) { if (!readFully(tar, header)) return }
+            val skip = padded - consumed
+            if (skip > 0 && !skipFully(tar, skip)) return
         }
+    }
+
+    /** Copies exactly [size] bytes (or until EOF). Returns bytes copied. */
+    private fun copyExactly(input: java.io.InputStream, out: java.io.OutputStream, size: Long): Long {
+        val buf = ByteArray(1 shl 16)
+        var remaining = size
+        while (remaining > 0) {
+            val n = input.read(buf, 0, minOf(remaining, buf.size.toLong()).toInt())
+            if (n <= 0) break
+            out.write(buf, 0, n)
+            remaining -= n
+        }
+        return size - remaining
+    }
+
+    private fun skipFully(input: java.io.InputStream, count: Long): Boolean {
+        var remaining = count
+        val buf = ByteArray(1 shl 13)
+        while (remaining > 0) {
+            val n = input.read(buf, 0, minOf(remaining, buf.size.toLong()).toInt())
+            if (n <= 0) return false
+            remaining -= n
+        }
+        return true
     }
 
     private fun readFully(stream: java.io.InputStream, buf: ByteArray): Boolean {

@@ -20,10 +20,13 @@ class OllamaService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ollamaExecutor = OllamaExecutor(this)
-        ollamaExecutor.setupEnvironment()
-        process = ollamaExecutor.startOllamaService()
-
+        // Start the foreground notification immediately; the payload extraction
+        // (gzip + tar, ~40 MB) must not run on the main thread.
         startForegroundService()
+        Thread({
+            ollamaExecutor.setupEnvironment()
+            process = ollamaExecutor.startOllamaService()
+        }, "ollama-setup").start()
         return START_STICKY
     }
 
