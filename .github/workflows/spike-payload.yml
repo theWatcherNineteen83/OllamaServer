@@ -94,7 +94,7 @@ jobs:
           CXX="$TC/aarch64-linux-android28-clang++" \
           CGO_ENABLED=1 GOOS=android GOARCH=arm64 \
           CGO_LDFLAGS="-L$GITHUB_WORKSPACE/ndk-stubs" \
-            go build -trimpath -tags netgo -buildmode=pie -o ../payload/bin/ollama \
+            go build -trimpath -buildmode=pie -o ../payload/bin/ollama \
             -ldflags "-s -w -X github.com/ollama/ollama/version.Version=${{ inputs.ollama_ref }}" .
           file ../payload/bin/ollama || true
 
