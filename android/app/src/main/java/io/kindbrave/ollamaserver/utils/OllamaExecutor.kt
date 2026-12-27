@@ -326,6 +326,10 @@ class OllamaExecutor(private val context: Context) {
             // ../lib/ollama relative to its own executable). We only need to
             // make sure our own dlopen of the Go binary's deps works; bionic
             // resolves the NDK system libs automatically.
+            // The Go binary links against libc++_shared.so, which lives in the APK's
+            // native library directory (not next to the extracted binary).
+            val nativeLibDir = context.applicationInfo.nativeLibraryDir
+            env["LD_LIBRARY_PATH"] = "$nativeLibDir:${env["LD_LIBRARY_PATH"] ?: ""}"
             env["HOME"] = homeDir
             env["OLLAMA_DEBUG"] = "1"
             if (lanListening) env["OLLAMA_HOST"] = "0.0.0.0"
